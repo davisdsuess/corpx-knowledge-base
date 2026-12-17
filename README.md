@@ -1,5 +1,7 @@
 # CorpX Documentation
 
+> **CI/CD for this knowledge base** (Udacity *GitHub Actions*, cd13461): `.github/workflows/deploy.yaml` tests, builds and publishes the site to GitHub Pages. See [Deployment pipeline](#deployment-pipeline) at the end of this file.
+
 Welcome to CorpX documentation! Our documentation serves as a vital resource for understanding our products, services, and processes. It ensures clarity, consistency, and accessibility for both internal teams and external users. We value your contributions to keeping our documentation robust and up-to-date.
 
 ## Why Documentation Matters
@@ -210,3 +212,23 @@ spruecss-eleventy-documentation-template/
 
     ...
     ```
+
+## Deployment pipeline
+
+`.github/workflows/deploy.yaml` has three jobs:
+
+| Job | Runs when | What it does |
+|---|---|---|
+| `test` | always | checkout, Node from `.node-version` (18), restore/install `node_modules` (`actions/cache`, key = OS + Node + `package-lock.json`), `npm run lint:all`, every script in `script/` (URL checker timeout from the repo variable `URL_CHECKER_TIMEOUT`) |
+| `build` | `test` passed | `actions/configure-pages`, same Node and cache, `PATH_PREFIX=/<repository name>/`, `npm run eleventy:prod`, `actions/upload-pages-artifact` with `_site/` |
+| `deploy` | `test` and `build` passed, not for pull requests | download the built site, `actions/deploy-pages` to the `github-pages` environment, then `gh issue create` titled `<YYYY-MM-DD> - Deployment: succeeded/failed` with body `URL: <site url>`, the deployed commit range and the run link |
+
+Triggers: push to `main` (ignores `.gitignore`, `README.md`, `CONTRIBUTING.md` and `LICENSE`), pull requests against `main`, and `workflow_dispatch` for a forced emergency deployment.
+Concurrency: one group for the whole workflow with `cancel-in-progress`, so only the newest run is ever active.
+Permissions: none at workflow level. `test` gets `contents: read`, `build` gets `contents: read` and `pages: read`, and `deploy` gets `pages: write`, `id-token: write` and `issues: write`.
+
+Fixes to the starter that the pipeline needed:
+- `pagefind` 0.12 could no longer download its binary (the GitHub API URL now redirects), so `npm ci` failed. It is now on pagefind 1.x and still writes to `_pagefind/`.
+- `script/url-checker.js` ignored its timeout and `--directory` options and reported success before the checks had finished.
+- An unused `feed.xml` link in the page head returned 404.
+
