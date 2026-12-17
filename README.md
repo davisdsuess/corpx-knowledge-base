@@ -228,6 +228,7 @@ Concurrency: one group for the whole workflow with `cancel-in-progress`, so only
 Permissions: none at workflow level. `test` gets `contents: read`, `build` gets `contents: read` and `pages: read`, and `deploy` gets `pages: write`, `id-token: write` and `issues: write`.
 
 Fixes to the starter that the pipeline needed:
+
 - `pagefind` 0.12 could no longer download its binary (the GitHub API URL now redirects), so `npm ci` failed. It is now on pagefind 1.x and still writes to `_pagefind/`.
 - `script/url-checker.js` ignored its timeout and `--directory` options and reported success before the checks had finished.
 - An unused `feed.xml` link in the page head returned 404.
