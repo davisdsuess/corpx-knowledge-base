@@ -1,6 +1,6 @@
 ---
 title: "Introduction"
-summary: ""
+summary: "How to make your first contribution to the CorpX knowledge base."
 eleventyNavigation:
   key: Introduction
   parent: Contribute
