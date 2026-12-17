@@ -1,0 +1,181 @@
+name: Deploy knowledge base
+
+on:
+  # Publish every change that lands on main (except pure repo-meta files).
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - .gitignore
+      - README.md
+      - CONTRIBUTING.md
+      - LICENSE
+  # Validate every pull request that targets main (test + build only, never deploys).
+  pull_request:
+    branches:
+      - main
+  # Emergency "force deployment": run the full pipeline manually from the Actions tab.
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: Why is a forced deployment needed?
+        required: false
+        default: Emergency redeploy
+
+# At most one run at a time for the whole repository: a newer run cancels any
+# queued or running older one, whatever event triggered it.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+# Least privilege: nothing by default, each job asks only for what it needs.
+permissions: {}
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # Repository variable (Settings > Secrets and variables > Actions > Variables).
+      URL_CHECKER_TIMEOUT: ${{ vars.URL_CHECKER_TIMEOUT }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node${{ hashFiles('.node-version') }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Run all linters
+        run: npm run lint:all
+
+      - name: Run all scripts in script/
+        run: |
+          shopt -s globstar nullglob
+          for script in script/**/*.js; do
+            echo "::group::node $script"
+            node "$script" --timeout "${URL_CHECKER_TIMEOUT:-10}"
+            echo "::endgroup::"
+          done
+
+  build:
+    name: build
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node${{ hashFiles('.node-version') }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Build static pages
+        env:
+          # /<repository name>/ without the owner, e.g. /corpx-knowledge-base/
+          PATH_PREFIX: /${{ github.event.repository.name }}/
+          NODE_ENV: production
+        run: npm run eleventy:prod
+
+      - name: Upload built site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: deploy
+    needs: [test, build]
+    # Pull requests are only tested and built; publishing happens from main or a manual run.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write      # deploy to GitHub Pages
+      id-token: write   # OIDC token required by actions/deploy-pages
+      issues: write     # create the deployment summary issue
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download built site
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/site
+
+      - name: Verify downloaded artifact
+        run: |
+          ls -l "${{ runner.temp }}/site"
+          grep -q 'index.html' <<< "$(tar -tf "${{ runner.temp }}/site/artifact.tar")"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Create deployment summary issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          STATUS: ${{ steps.deployment.outcome == 'success' && 'succeeded' || 'failed' }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+          EVENT: ${{ github.event_name }}
+          REASON: ${{ inputs.reason }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          today="$(date -u +%Y-%m-%d)"
+          {
+            echo "URL: ${PAGE_URL}"
+            echo
+            echo "- Trigger: \`${EVENT}\`${REASON:+ (reason: ${REASON})}"
+            echo "- Commit: https://github.com/${REPO}/commit/${SHA}"
+            if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+              echo "- Changes deployed: https://github.com/${REPO}/compare/${BEFORE}...${SHA}"
+            fi
+            echo "- Workflow run: ${RUN_URL}"
+          } > issue-body.md
+          gh issue create \
+            --repo "${REPO}" \
+            --title "${today} - Deployment: ${STATUS}" \
+            --body-file issue-body.md
