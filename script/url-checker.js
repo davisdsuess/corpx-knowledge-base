@@ -31,10 +31,11 @@
  * to make sure none return a 404 error. These are markdown pages.
  * 
  * Usage:
- *  node url-checker.js -t <timeout> -p <path>
+ *  node url-checker.js -t <timeout> -d <path>
  * 
  * Options:
- *  -t, --timeout <timeout>  The timeout in seconds for each request. Default is 5000.
+ *  -t, --timeout <timeout>    The timeout in seconds for each request. Default is 5.
+ *  -d, --directory <path>     The path to the posts directory. Default is src/posts.
  */
 
 const fs = require('fs');
@@ -50,8 +51,9 @@ const parser = new ArgumentParser({
 parser.add_argument('-t', '--timeout', { help: 'The timeout in seconds for each request' });
 parser.add_argument('-d', '--directory', { help: 'The path to the posts directory' });
 const args = parser.parse_args();
-const timeoutSeconds = args.timeout * 1000 || 5000;
-const postsDir = args.dir || __dirname + '/../src/posts';
+// The timeout is given in seconds; axios expects milliseconds.
+const timeoutMs = (Number(args.timeout) || 5) * 1000;
+const postsDir = args.directory || __dirname + '/../src/posts';
 
 // Recusively get all the markdown files (.md) only in the posts directory
 const walkSync = (dir, filelist = []) => {
@@ -88,21 +90,22 @@ const getUrls = (filePaths) => {
     return urls;
 }
 
-// Call each URL and if the status code is 404, print an error and exit with non 0
+// Call each URL and if the request fails (404, other HTTP error or timeout),
+// print an error and exit with non 0
 const checkUrl = async (url) => {
     try {
-        const response = await axios.get(url, { timeoutSeconds });
+        const response = await axios.get(url, { timeout: timeoutMs });
         console.log(`${response.status} - ${url}`);
     }
     catch (error) {
-        console
-            .error(`404 - ${url}`);
+        const reason = error.response ? error.response.status : error.code || error.message;
+        console.error(`${reason} - ${url}`);
         exit(1);
     }
 }
 
-// Run
+// Run: wait for every check before reporting success
 const filePaths = walkSync(postsDir);
 const urls = getUrls(filePaths);
-urls.forEach(url => checkUrl(url));
-console.log('All URLs are valid');
+console.log(`Checking ${urls.length} URLs from ${filePaths.length} files (timeout ${timeoutMs / 1000}s)`);
+Promise.all(urls.map(url => checkUrl(url))).then(() => console.log('All URLs are valid'));
