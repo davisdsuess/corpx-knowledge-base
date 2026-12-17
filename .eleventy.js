@@ -59,7 +59,7 @@ module.exports = config => {
   config.setLibrary('md', markdownLib);
 
   config.on('eleventy.after', () => {
-    execSync(`npx pagefind --source _site --glob \"**/*.html\"`, { encoding: 'utf-8' })
+    execSync(`npx pagefind --site _site --output-subdir _pagefind --glob \"**/*.html\"`, { encoding: 'utf-8' });
   });
 
   // Required for eleventy to run on GitHub Pages
